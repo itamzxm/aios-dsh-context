@@ -1,0 +1,25 @@
+- id: agent-loop
+  name: '@deepseek-ai/dsh-agent-loop'
+  disabled: true
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  disabled: true
+- id: agent-preset-registry
+  name: '@deepseek-ai/dsh-agent-preset-registry'
+  inject:
+    - aiosContextCompactionComposition
+- insert:
+    - id: aios-context-compaction-composition
+      name: 'aios-dsh-context/compaction-composition'
+    - id: aios-context-compaction
+      name: 'aios-dsh-context/compaction'
+    - id: aios-context-agent-loop
+      name: 'aios-dsh-context/agent-loop'
+    - id: aios-context-policy
+      name: 'aios-dsh-context/policy'
+    # A row named exactly `aios-dsh-context` is what makes dsh-client-modules
+    # publish this package's browser half (see lib/plugin-entry.js). Without it
+    # the settings page never reaches the boot graph and the switches have no
+    # UI at all.
+    - id: aios-context-client
+      name: 'aios-dsh-context'

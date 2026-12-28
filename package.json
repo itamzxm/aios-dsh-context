@@ -1,0 +1,56 @@
+{
+  "name": "aios-dsh-context",
+  "version": "0.4.0-alpha.1",
+  "description": "在 DeepSeek Harness 长会话中收起旧工具回执、按需读回原文，并在空间不足时生成摘要。",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./lib/plugin-entry.js",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "files": [
+    "agent-loop.js",
+    "host.js",
+    "policy.js",
+    "client.js",
+    "cordis.patch.yml",
+    "lib/*.js",
+    "bin/*",
+    "lib/assets/compaction-prompt.md",
+    "lib/assets/compaction-summary-prefix.md",
+    "lib/assets/codex-LICENSE",
+    "lib/assets/codex-NOTICE",
+    "LICENSE",
+    "LICENSE-DSH",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "exports": {
+    ".": "./lib/plugin-entry.js",
+    "./agent-loop": "./agent-loop.js",
+    "./client": "./client.js",
+    "./compaction": "./lib/compaction.js",
+    "./compaction-composition": "./lib/compaction-composition.js",
+    "./search-scope": "./lib/search-scope.js",
+    "./policy": "./policy.js",
+    "./request-audit": "./lib/request-audit.js",
+    "./fastsh": "./lib/fastsh-tools.js",
+    "./switches": "./lib/switches.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  }
+}
