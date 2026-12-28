@@ -1,6 +1,10 @@
 {
   "name": "aios-dsh-context",
-  "version": "0.4.0-alpha.1",
+  "version": "0.4.0-alpha.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itamzxm/aios-dsh-context.git"
+  },
   "description": "在 DeepSeek Harness 长会话中收起旧工具回执、按需读回原文，并在空间不足时生成摘要。",
   "license": "MIT",
   "private": true,

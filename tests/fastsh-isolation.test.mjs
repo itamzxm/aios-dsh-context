@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { resolve } from 'node:path'
 import { createFastshClient,resolveFastshBinary } from '../lib/fastsh-bridge.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -30,10 +31,51 @@ test('transport timeout respects peer deadlines and retires only on complete sil
   }
 })
 
+test('fastsh follows each session workspace unless an explicit worker root is set', {skip:!process.env.DSH_INSTALL_DIR}, async t => {
+  const {registryFixture,defineTool}=await import('./fixtures/rc1-tools.mjs')
+  const {registerFastshTools}=await import('../lib/fastsh-tools.js')
+  const {ctx,tools,refresh}=registryFixture()
+  const a={cwd:resolve('tests')}, b={cwd:resolve('lib')}
+  const signal = new AbortController().signal
+  ctx.provide('workingDirectory', { async ensure(agent, control) {
+    assert.equal(control, signal)
+    if (!agent.cwd) throw Error('workspace unavailable')
+    return agent.cwd
+  } })
+  const {client}=registerFastshTools(ctx,defineTool,()=>true)
+  t.after(()=>{for(const agent of [a,b])ctx.emit('agent/disposed',{agent});client.dispose()})
+  refresh(a);refresh(b)
+  const call=(agent, tool, args)=>tools.get(tool,agent).execute(args,{agent,token:{},signal})
+  const pwd=async (agent, cwd)=>(await call(agent,'fastsh_run',{cmd:'pwd',...(cwd && {cwd})})).split(/\r?\n/)[0]
+  assert.deepEqual(await Promise.all([pwd(a),pwd(b)]),[a.cwd,b.cwd])
+  assert.equal(await pwd(a,'fixtures'),resolve('tests/fixtures'))
+  assert.equal(await pwd(a,b.cwd),b.cwd)
+  if (process.platform === 'win32') {
+    const drivePath=b.cwd.replaceAll('\\','/').replace(/^([a-z]):/i,'/$1')
+    assert.equal(await pwd(a,drivePath),b.cwd)
+  }
+  const batch=await call(a,'fastsh_batch',{jobs:[{cmd:'pwd'},{cmd:'pwd',cwd:'fixtures'},{cmd:'pwd',cwd:b.cwd}]})
+  assert.deepEqual(batch.split(/\r?\n/).filter(line=>line.startsWith(process.cwd())),[a.cwd,resolve('tests/fixtures'),b.cwd])
+  const started=await call(a,'fastsh_session',{action:'start',cmd:'node -p "process.cwd()"',wait_ms:1500})
+  assert.ok(started.includes(a.cwd),started)
+  a.cwd=b.cwd
+  assert.equal(await pwd(a),b.cwd)
+  a.cwd=null
+  await assert.rejects(pwd(a),/workspace unavailable/)
+  const rooted=registryFixture()
+  const rootDir=resolve('tests')
+  const worker=registerFastshTools(rooted.ctx,defineTool,()=>true,{rootDir})
+  t.after(()=>worker.client.dispose())
+  rooted.refresh(b)
+  const result=await rooted.tools.get('fastsh_run',b).execute({cmd:'pwd'},{agent:b,signal})
+  assert.equal(result.split(/\r?\n/)[0],rootDir)
+})
+
 test('agent sessions are scoped, independent and reclaimed',{skip:!process.env.DSH_INSTALL_DIR},async t=>{
   const {registryFixture,defineTool}=await import('./fixtures/rc1-tools.mjs')
   const {registerFastshTools}=await import('../lib/fastsh-tools.js')
   const {ctx,tools,refresh}=registryFixture()
+  ctx.provide('workingDirectory', { ensure: () => process.cwd() })
   const a={},b={}
   const {client}=registerFastshTools(ctx,defineTool,()=>true,{enabled:true,replacePwsh:false})
   t.after(()=>{for(const agent of [a,b])ctx.emit('agent/disposed',{agent});client.dispose()})
@@ -69,6 +111,7 @@ test('after natural exit worker is reclaimed but owner can still read final outp
   const {registryFixture,defineTool}=await import('./fixtures/rc1-tools.mjs')
   const {registerFastshTools}=await import('../lib/fastsh-tools.js')
   const {ctx,tools,refresh}=registryFixture()
+  ctx.provide('workingDirectory', { ensure: () => process.cwd() })
   const agent={}
   let worker
   const {client}=registerFastshTools(ctx,defineTool,()=>true,{enabled:true,replacePwsh:false},{sessionPollMs:40,spawnImpl:(...args)=>worker=spawn(...args)})
@@ -103,6 +146,7 @@ test('cancelled read preserves late output exactly once',{skip:!process.env.DSH_
   const {registryFixture,defineTool}=await import('./fixtures/rc1-tools.mjs')
   const {registerFastshTools}=await import('../lib/fastsh-tools.js')
   const {ctx,tools,refresh}=registryFixture()
+  ctx.provide('workingDirectory', { ensure: () => process.cwd() })
   const agent={}
   const {client}=registerFastshTools(ctx,defineTool,()=>true,{enabled:true,replacePwsh:false})
   t.after(()=>{ctx.emit('agent/disposed',{agent});client.dispose()})
@@ -123,6 +167,7 @@ test('foreground quarantine never hides sessions or another agent',{skip:!proces
   const {registryFixture,defineTool}=await import('./fixtures/rc1-tools.mjs')
   const {registerFastshTools}=await import('../lib/fastsh-tools.js')
   const {ctx,tools,refresh}=registryFixture()
+  ctx.provide('workingDirectory', { ensure: () => process.cwd() })
   const a={},b={}
   let count=0
   const failing={isHealthy:()=>count<3,callTool:async()=>{count++;throw Error('offline')},dispose(){}}

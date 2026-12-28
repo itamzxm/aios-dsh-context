@@ -57,7 +57,7 @@ test('plugin-only saves report their destination and fastsh requires restart', a
   const { call } = await setup(t)
   const initial = await call()
   assert.equal(initial.values.fastsh, true)
-  assert.equal(initial.values['fastsh.replacePwsh'], false)
+  assert.equal(initial.values['fastsh.replacePwsh'], true)
   assert.equal(initial.runtime.fastsh.binaryPath, null)
   assert.equal(initial.runtime.lastCleanup, null)
   const saved = await call({ fastsh: false, epochDrain: false })
@@ -67,6 +67,14 @@ test('plugin-only saves report their destination and fastsh requires restart', a
   assert.deepEqual(saved.overridden.sort(), ['epochDrain', 'fastsh'])
   assert.equal(saved.savedTo, 'plugin')
   assert.equal(saved.restartRequired, true)
+})
+
+test('explicit pwsh coexistence survives settings reload', async t => {
+  const { call, path } = await setup(t)
+  const saved = await call({ 'fastsh.replacePwsh': false })
+  assert.equal(saved.restartRequired, true)
+  const stored = await readOverrides(path)
+  assert.equal(createSwitches({}, () => stored).replacePwsh(), false)
 })
 
 test('profile success must not report success if a stale override still wins', async t => {

@@ -64,7 +64,7 @@ test('disabling fastsh leaves the native shell and persona prompts untouched', a
   const config = Config({ fastsh: { enabled: false } })
   const defaults = snapshotSwitches(config)
   assert.equal(defaults.fastsh, false)
-  assert.equal(defaults['fastsh.replacePwsh'], false)
+  assert.equal(defaults['fastsh.replacePwsh'], true)
   const native = tool('pwsh')
   tools.register(native)
   let handler
@@ -94,20 +94,61 @@ test('disabling fastsh leaves the native shell and persona prompts untouched', a
   assert.equal(page.runtime.fastsh.reason, 'disabled')
 })
 
-test('default fastsh preserves the official shell and does not install masking hooks', () => {
+test('default fastsh hides both official shells, explicit false keeps both available', () => {
+  for (const replacePwsh of [undefined, false]) {
+    const { ctx, tools, refresh } = registryFixture()
+    const agent = {}
+    agent.ctx = createScope(ctx, agent).ctx
+    const input = replacePwsh === undefined ? {} : { fastsh: { replacePwsh } }
+    const config = snapshotSwitches(Config(input))
+    assert.equal(config.fastsh, true)
+    assert.equal(config['fastsh.replacePwsh'], replacePwsh ?? true)
+    for (const name of ['pwsh', 'pwsh_persistent']) tools.register(tool(name))
+    const result = registerFastshTools(ctx, defineTool, () => true, input.fastsh,
+      { binaryPath: 'not-spawned', client: { isHealthy: () => true, dispose() {} } })
+    refresh(agent)
+    assert.equal(result.replacePwsh, config['fastsh.replacePwsh'])
+    assert.ok(tools.get('fastsh_run', agent))
+    for (const name of ['pwsh', 'pwsh_persistent']) {
+      assert.equal(Boolean(tools.get(name, agent)), replacePwsh === false)
+    }
+  }
+})
+
+test('missing fastsh binary keeps the official shell available by default', () => {
   const { ctx, tools, refresh } = registryFixture()
   const native = tool('pwsh')
   tools.register(native)
   const agent = {}
-  const config = snapshotSwitches(Config({}))
-  assert.equal(config.fastsh, true)
-  assert.equal(config['fastsh.replacePwsh'], false)
-  const result = registerFastshTools(ctx, defineTool, () => true, {},
-    { binaryPath: 'not-spawned', client: { isHealthy: () => true, dispose() {} } })
+  agent.ctx = createScope(ctx, agent).ctx
+  const result = registerFastshTools(ctx, defineTool, () => true, {}, { binaryPath: '' })
   refresh(agent)
-  assert.equal(result.replacePwsh, false)
+  assert.equal(result.reason, 'binary-not-found')
   assert.equal(tools.get('pwsh', agent), native)
-  assert.ok(tools.get('fastsh_run', agent))
+  assert.equal(tools.get('fastsh_run', agent), undefined)
+})
+
+test('default masking releases pwsh when the foreground worker becomes unhealthy', async () => {
+  const { ctx, tools, refresh } = registryFixture()
+  ctx.provide('workingDirectory', { ensure: () => process.cwd() })
+  const native = tool('pwsh')
+  tools.register(native)
+  const agent = {}
+  agent.ctx = createScope(ctx, agent).ctx
+  let healthy = true
+  const client = {
+    isHealthy: () => healthy,
+    callTool: async () => { healthy = false; throw Error('offline') },
+    dispose() {},
+  }
+  const reg = registerFastshTools(ctx, defineTool, () => true, {}, { binaryPath: 'not-spawned', client })
+  refresh(agent)
+  assert.equal(tools.get('pwsh', agent), undefined)
+  await assert.rejects(tools.get('fastsh_run', agent).execute({ cmd: 'echo test' }, { agent }), /offline/)
+  refresh(agent)
+  assert.equal(tools.get('pwsh', agent), native)
+  assert.equal(tools.get('fastsh_run', agent), undefined)
+  reg.client.dispose()
 })
 
 test('fastsh masking is scoped and reversible, leaving external restrictions intact', () => {
