@@ -2,7 +2,7 @@ import { registryFixture, defineTool } from './fixtures/rc1-tools.mjs'
 // aios_trim_context: the model asks, the host decides.
 //
 // The contract these tests pin down:
-//   1. off by default — the tool is not even registered while the switch is off;
+//   1. enabled by default and hidden when explicitly switched off;
 //   2. the model cannot name messages — the parameter schema is empty;
 //   3. explicit requests can reclaim earlier history repeatedly;
 //   4. honesty — "nothing to clean" is reported as nothing to clean, with a
@@ -116,11 +116,7 @@ function fakeCtx() {
 const enabledOn = () => true
 const enabledOff = () => false
 
-// --- 1. default off ------------------------------------------------------------------
-
-test('the switch ships off, so the tool is not registered at all', () => {
-  // The shipped default is the switch spec's fallback, and the registration gate
-  // reads that same value live.
+test('the disabled switch hides the tool without unregistering it', () => {
   const ctx = fakeCtx()
   const state = registerSelfTrimTool(ctx, defineTool, {
     enabled: enabledOff, appendPluginRecord: () => 0, projectEpoch: async () => { throw new Error('must not run') },
@@ -133,9 +129,9 @@ test('the switch ships off, so the tool is not registered at all', () => {
   assert.equal(state.stats.calls, 0)
 })
 
-test('with the switch on the tool is offered for any agent that has a session', () => {
+test('by default the tool is offered for any agent that has a session', () => {
   const ctx = fakeCtx()
-  registerSelfTrimTool(ctx, defineTool, { enabled: enabledOn, appendPluginRecord: () => 0,
+  registerSelfTrimTool(ctx, defineTool, { appendPluginRecord: () => 0,
     projectEpoch: async () => ({ saved: 0, entries: new Map() }), drainMetadata: noMetadata, omitSafe: () => new Set() })
   assert.equal(ctx.registered[0].options.when({ agent: { session: {} } }), true)
   assert.equal(ctx.registered[0].options.when({ agent: {} }), false, 'no session, no tool')

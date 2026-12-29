@@ -52,6 +52,8 @@ test('the meter offers only available actions, once, and stays numeric with both
     assert.equal(text.includes('aios_trim_context'), trim)
     assert.equal(text.includes('aios_context_history'), history)
     assert.equal(text.includes('验证阶段'), history || trim)
+    assert.equal(text.includes('与当前任务无关'), history || trim)
+    assert.doesNotMatch(text, /缓存|前缀|重算|cache/i)
     assert.equal(text.match(/内部提醒/g)?.length ?? 0, Number(history || trim))
   }
 })
@@ -85,7 +87,7 @@ test('one deep reminder at 80%, merged with nested successful phase changes and 
   f.sample(800)
   f.dispatch('aios_guide', { guide: 'delivery' })
   const text = await f.run()
-  assert.match(text, /交付阶段.*深入检查.*aios_context_history.*集中批量清理失效或重复信息.*避免频繁小额清理破坏缓存.*有效需求、关键证据和未完事项.*可跳过/)
+  assert.match(text, /交付阶段.*深入检查.*与当前任务无关.*有效需求、关键证据和未完事项.*可跳过.*aios_context_history.*预览/)
   assert.equal(text.match(/内部提醒/g).length, 1)
   assert.doesNotMatch(await f.at(799), notice)
   assert.doesNotMatch(await f.at(800), notice)

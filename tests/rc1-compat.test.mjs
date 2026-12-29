@@ -4,6 +4,7 @@ import manifest from '../package.json' with { type: 'json' }
 import { official } from '../host.js'
 import { Config, apply, snapshotSwitches } from '../policy.js'
 import { definition } from '../lib/rc1-tools.js'
+import { fitsReadOutput } from '../lib/receipt-source.js'
 import { isExactInspection, preserveSandboxNotice, partialSandboxNotice } from '../lib/receipt-contract.js'
 import { registerFastshTools } from '../lib/fastsh-tools.js'
 import { Readable } from 'node:stream'
@@ -14,6 +15,36 @@ test('DSH accepts the plugin without version exemptions when only the runtime ve
   const { evaluatePluginCompatibility } = await official('@deepseek-ai/dsh-app-boot')
   assert.equal(evaluatePluginCompatibility(manifest), undefined)
   assert.equal(evaluatePluginCompatibility(manifest, {}, '99.0.0-rc.1'), undefined)
+})
+
+test('the audited loop keeps all host session projections, including admitting when available', async () => {
+  const { Service } = await official('@deepseek-ai/cordis')
+  const { default: Stock } = await official('@deepseek-ai/dsh-agent-loop')
+  const { default: Audited, activeBuild } = await import('../agent-loop.js')
+  assert.equal(activeBuild, 'audited-' + manifest.version)
+  async function projections(Loop) {
+    const keys = []
+    const ctx = { effect() {}, sessionProjections: { register(def) { keys.push(def.key) } },
+      systemPrompt: { variable() {} } }
+    await Loop.prototype[Service.init].call({ runtime: { ctx } })
+    return keys
+  }
+  const expected = await projections(Stock)
+  assert.ok(expected.includes('inbox'))
+  assert.deepEqual(await projections(Audited), expected)
+})
+
+test('PTC read budget follows Cordis isReady and supports older numeric states', () => {
+  function fits(status) {
+    const entry = { options: { name: '@deepseek-ai/dsh-spill-policy' },
+      fiber: { ...status, effectiveConfig: { maxInlineTokens: 10 } } }
+    const ctx = { get: name => name === 'loader' ? { entries: () => [entry] } : undefined }
+    return fitsReadOutput(ctx, { name: 'run_code' }, 'x'.repeat(80), { maxInlineTokens: 100, thresholdChars: 200 })
+  }
+  assert.equal(fits({ isReady: true }), false)
+  assert.equal(fits({ isReady: false, state: 2 }), true)
+  assert.equal(fits({ state: 2 }), false)
+  assert.equal(fits({ state: 1 }), true)
 })
 
 test('the agent loop rejects a missing host hook even on a supported runtime', async () => {
@@ -50,13 +81,18 @@ for (const kind of ['native', 'ptc']) test(kind + ': no stale or cross-agent bin
   assert.equal(definition(ctx, 'read', agent, ToolStep.capture(tools, agent)), after)
 })
 
-test('real Schemastery keeps default tools resident but respects an explicit empty list', () => {
+test('new profiles use the daily switches and only essential tools, existing profiles keep explicit settings', () => {
+  const defaults = { fastsh: true, 'fastsh.replacePwsh': true, readDedup: true, epochDrain: true, pathGroups: true,
+    previewBudget: 24576, meter: true, selfManagedContext: true, receiptHints: true }
   for (const input of [{}, { toolSchemas: {} }]) {
-    const names = Config(input).toolSchemas.resident.get()
-    for (const key of ['read', 'grep', 'edit', 'fastsh_run']) assert.ok(names.includes(key))
-    assert.ok(!names.includes('get_goal'))
+    const config = Config(input)
+    assert.deepEqual(snapshotSwitches(config), defaults)
+    assert.deepEqual(config.toolSchemas.resident.get(), [])
+    assert.equal(config.toolSchemas.enabled.get(), true)
   }
-  assert.deepEqual(Config({ toolSchemas: { resident: [] } }).toolSchemas.resident.get(), [])
+  const existing = Config({ meter: false, selfManagedContext: false, toolSchemas: { resident: ['read', 'fastsh_run'] } })
+  assert.deepEqual(snapshotSwitches(existing), { ...defaults, meter: false, selfManagedContext: false })
+  assert.deepEqual(existing.toolSchemas.resident.get(), ['read', 'fastsh_run'])
 })
 
 test('disabling fastsh leaves the native shell and persona prompts untouched', async () => {
@@ -89,7 +125,8 @@ test('disabling fastsh leaves the native shell and persona prompts untouched', a
   await handler(request, { setHeader() {}, end(value) { page = JSON.parse(value) } })
   assert.deepEqual(page.runtime.lastCleanup, status().lastCleanup)
   assert.ok(!JSON.stringify(page).includes('secret'))
-  assert.equal(page.runtime.selfManagedContext.enabled, false)
+  assert.equal(page.values.meter, true)
+  assert.equal(page.runtime.selfManagedContext.enabled, true)
   assert.equal(page.runtime.selfManagedContext.registered, true)
   assert.equal(page.runtime.fastsh.reason, 'disabled')
 })

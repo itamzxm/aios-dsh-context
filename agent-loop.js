@@ -1,4 +1,5 @@
 import { hostResolutionError, official } from './host.js'
+import { packageVersion } from './lib/package-version.js'
 import { reconstructProjectedRequest, writeRequestProjection } from './lib/request-audit.js'
 
 async function loadImplementation() {
@@ -36,6 +37,6 @@ export default implementation?.default ?? (hostResolutionError ? undefined : Una
 export const registerRuntimeContextRequestPruning = implementation?.registerRuntimeContextRequestPruning
 export const protectsReplayPrefix = implementation?.protectsReplayPrefix
 export const knownUnsignedReplay = implementation?.knownUnsignedReplay
-export const activeBuild = implementation ? 'rc1-audited' : 'audited-unavailable'
+export const activeBuild = implementation ? 'audited-' + packageVersion : 'audited-unavailable'
 export const agentLoopUnavailableReason = reason
 export { reconstructProjectedRequest, writeRequestProjection }

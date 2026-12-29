@@ -10,12 +10,12 @@ const text = text => [{ type: 'text', text }]
 const user = (seq, body) => ({ seq, type: 'user/message', data: { role: 'user', id: String(seq), source: { kind: 'user' }, content: text(body) } })
 const reply = (seq, body) => ({ seq, type: 'assistant/message', data: { turn: 1, message: { role: 'assistant', id: String(seq), content: text(body) } } })
 
-test('pressure drains verified cold receipts by net savings then cache position', async () => {
+test('pressure drains verified cold receipts by net savings with stable candidate order for ties', async () => {
   const messages = [9000, 1900, 1900, 1900].map((size, i) => ({ id: String(i), role: 'tool', content: text('x'.repeat(size)) }))
   const saved = []
   const run = excluded => projectEpoch({ messages, position: { turn: 2, step: 10 }, entries: new Map(),
     metadata: m => ({ turn: 1, step: 1, stepsAgo: 10, seq: Number(m.id), tool: 'glob', referenced: excluded.has(m.id) }),
-    critical: () => ({}), prefix: new Map(messages.map((m, i) => [m.id, i * 2500])),
+    critical: () => ({}),
     limits: { trigger: 0, protectedSteps: 8, minimum: 300, share: 0 },
     saveSource: item => {
       saved.push(item.message.id)
@@ -23,12 +23,12 @@ test('pressure drains verified cold receipts by net savings then cache position'
     },
   })
   const result = await run(new Set())
-  assert.deepEqual(saved, ['0', '3', '2', '1'])
+  assert.deepEqual(saved, ['0', '1', '2', '3'])
   assert.ok(result.saved >= 1600)
   const protectedResult = await run(new Set(['0', '1', '2', '3']))
   assert.equal(protectedResult.selection.upperBound, 0)
   assert.deepEqual(protectedResult.messages, messages)
-  assert.deepEqual(saved, ['0', '3', '2', '1'])
+  assert.deepEqual(saved, ['0', '1', '2', '3'])
 })
 
 test('repeated compaction does not quote removed or replaced human text or deleted proposals', () => {

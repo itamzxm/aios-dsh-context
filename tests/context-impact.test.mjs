@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isDeepStrictEqual } from 'node:util'
 import { fixture, sample, text, committedMessages } from './fixtures/history.mjs'
 import { cleanupUsage } from '../lib/working-history.js'
 import { registerStepMeter } from '../lib/step-meter.js'
@@ -19,30 +18,67 @@ function compare(f, input) {
   assert.equal(result.cacheImpact, undefined)
   assert.equal(result.samples, undefined)
   const after = committedMessages(f.agent)
-  const impact = preview.cacheImpact
-  const first = before.findIndex((m, i) => !isDeepStrictEqual(m, after[i]))
-  const index = first < 0 ? before.length : first
-  const prefix = tokens(before.slice(0, index))
-  assert.equal(impact.earliestIndex, isDeepStrictEqual(before, after) ? null : index)
-  assert.equal(impact.totalMessages, before.length)
-  assert.equal(impact.preservedPrefixTokens, prefix)
-  if (tokens(before)) assert.equal(impact.preservedPrefixRatio, prefix / tokens(before))
-  assert.equal(impact.estimatedSavedTokens, tokens(before) - tokens(after))
-  assert.equal(impact.estimatedSavedTokens, result.feedback?.estimatedTokensReleased ?? result.estimatedTokensReleased)
-  assert.equal(impact.estimatedRecalcTokens, tokens(after) - prefix)
+  assert.doesNotMatch(JSON.stringify(preview), /cache|prefix|recalc|advice|earliestIndex|缓存|前缀|重算/i)
+  const bytes = list => list.flatMap(m => m.content).reduce((n, p) => n + (p.type === 'text' ? Buffer.byteLength(p.text) : 0), 0)
+  const { feedback } = preview
+  assert.deepEqual(feedback.before, { bytes: bytes(before), estimatedTokens: tokens(before) })
+  assert.deepEqual(feedback.after, { bytes: bytes(after), estimatedTokens: tokens(after) })
+  assert.equal(feedback.estimatedTokensReleased, tokens(before) - tokens(after))
+  assert.equal(feedback.releasedBytes, bytes(before) - bytes(after))
+  if (result.feedback) assert.deepEqual(feedback, result.feedback)
+  else assert.deepEqual([feedback.estimatedTokensReleased, feedback.releasedBytes], [result.estimatedTokensReleased, result.releasedBytes])
   return preview
 }
 
-test('first difference includes parent tool call and its restoration even if assistant text survives', () => {
+test('projection removes and restores paired calls while retaining assistant text', () => {
   for (const mixed of [false, true]) {
     const f = sample()
     if (mixed) f.events[f.callRef].data.message.content.unshift(...text('surviving text'))
     const refs = [f.result]
-    assert.equal(compare(f, { op: 'remove', refs }).cacheImpact.earliestIndex, 1)
-    assert.ok(compare(f, { op: 'restore', refs }).cacheImpact.estimatedSavedTokens < 0)
-    assert.equal(compare(f, { op: 'fold', refs }).cacheImpact.earliestIndex, 2)
+    const original = structuredClone(committedMessages(f.agent))
+    compare(f, { op: 'remove', refs })
+    const retained = committedMessages(f.agent).find(m => m.id === 'call')
+    assert.deepEqual(retained?.content, mixed ? text('surviving text') : undefined)
+    assert.ok(compare(f, { op: 'restore', refs }).feedback.estimatedTokensReleased < 0)
+    assert.deepEqual(committedMessages(f.agent), original)
+    compare(f, { op: 'fold', refs })
+    assert.deepEqual(committedMessages(f.agent).find(m => m.id === 'call'), original[1])
     compare(f, { op: 'match', action: 'summarize', summary: 'one', refs: [f.reply, f.old, f.result], expired: true })
   }
+})
+
+test('changing only the cache split leaves task review, selection, preview and recovery identical', async () => {
+  async function review(cacheReadTokens) {
+    const f = fixture()
+    const stale = '上次聚餐地址已定。'.repeat(40)
+    const evidence = '试验编号和原始温度须保留。'.repeat(100)
+    const old = f.assistant('dinner', text(stale))
+    const active = f.assistant('lab', text(evidence))
+    f.user('latest', '请继续整理试验记录，保留原始温度。')
+    f.events.push({ type: 'request/context', data: { model: 'deepseek-v4.1-flash', contextWindow: 10000 } })
+    const usage = { totalTokens: 5000, outputTokens: 100, inputTokens: 4900 - cacheReadTokens, cacheReadTokens }
+    f.events.push({ type: 'assistant/message', data: { turn: 2, step: 1, usage, message: { role: 'assistant', content: [] } } })
+    let handler
+    registerStepMeter({ on(_, fn) { handler = fn } }, { config: { enabled: true }, createUserMessage: m => ({ role: 'user', ...m }),
+      usageHint: agent => cleanupUsage(agent.session, committedMessages(agent)) })
+    const notice = await handler({ agent: f.agent }, async () => ({ kind: 'enter', messages: [] }))
+    const reminder = notice.messages[0].content[0].text
+    assert.match(reminder, /与当前任务无关/)
+    const stats = f.run({ op: 'stats' })
+    const list = f.run({ op: 'list', source: 'assistant' })
+    assert.deepEqual(list.receipts.map(row => row.ref), [active, old])
+    const input = { op: 'remove', refs: [old] }
+    const preview = compare(f, input)
+    assert.equal(preview.samples[0].snippet, stale.slice(0, 80))
+    assert.deepEqual((await f.build()).map(m => m.id), ['lab', 'latest'])
+    const cold = f.reopen()
+    assert.equal(cold.run({ op: 'read', refs: [old] }).text, stale)
+    cold.run({ op: 'restore', refs: [old] })
+    assert.deepEqual((await cold.build()).slice(0, 2).map(m => m.content), [text(stale), text(evidence)])
+    assert.equal(usage.cacheReadTokens, cacheReadTokens)
+    return { reminder, stats, list, preview }
+  }
+  assert.deepEqual(await review(0), await review(4800))
 })
 
 test('archived recovery uses the inserted public wrapper and never exposes reasoning', () => {
@@ -63,13 +99,13 @@ test('archived recovery uses the inserted public wrapper and never exposes reaso
   assert.equal(reads, 0)
   const preview = compare(f, { op: 'restore', refs: [old] })
   assert.match(cleanupUsage(f.session, committedMessages(f.agent)), /assistant/)
-  assert.ok(preview.cacheImpact.estimatedSavedTokens < -100)
+  assert.ok(preview.feedback.estimatedTokensReleased < -100)
   assert.doesNotMatch(JSON.stringify(preview), /secret/)
 })
 
 test('bounded samples, full-batch estimates, protected misses, user expiry and invalid summaries', () => {
   const f = sample()
-  assert.equal(f.run({ op: 'remove', refs: [f.latest], preview: true }).cacheImpact, undefined)
+  assert.equal(f.run({ op: 'remove', refs: [f.latest], preview: true }).feedback, undefined)
   assert.equal(f.run({ op: 'fold', source: 'user', preview: true }).requiresExpired, true)
   assert.throws(() => f.run({ op: 'fold', source: 'user' }), /expired/)
   assert.throws(() => f.run({ op: 'summarize', refs: [f.reply], summary: 'x'.repeat(1000), preview: true }), /shorter/)
@@ -92,8 +128,8 @@ test('explicit mixed refs flag a rejected batch and copy summaries count under t
   const ref = f.user('delivery', 'a'.repeat(6000), 'agent-message')
   f.run({ op: 'summarize', refs: [ref], summary: 'b'.repeat(1000) })
   const hint = cleanupUsage(f.session, committedMessages(f.agent))
-  const { cacheImpact } = compare(f, { op: 'remove', refs: [ref] })
-  assert.ok(hint.includes('copy ' + cacheImpact.estimatedSavedTokens + ' / tool'))
+  const { feedback } = compare(f, { op: 'remove', refs: [ref] })
+  assert.ok(hint.includes('copy ' + feedback.estimatedTokensReleased + ' / tool'))
 })
 
 test('source counts partition projected content and edit counts follow mode changes', () => {
@@ -134,12 +170,12 @@ test('only emitted cleanup notices scan projected history and rank visible eligi
     assert.equal(f.session.seq, seq)
     return result.messages[0]?.content[0].text ?? ''
   }
-  assert.doesNotMatch(await step(399), /可整理/)
+  assert.doesNotMatch(await step(399), /待核对的可编辑/)
   assert.equal(scans, 0)
-  assert.match(await step(400), /可整理文本约 copy 200 \/ tool 120 tokens。$/)
+  assert.match(await step(400), /待核对的可编辑文本约 copy 200 \/ tool 120 tokens。$/)
   const first = scans
   assert.ok(first > 0)
-  for (const n of [undefined, 401, 480, 599]) assert.doesNotMatch(await step(n), /可整理/)
+  for (const n of [undefined, 401, 480, 599]) assert.doesNotMatch(await step(n), /待核对的可编辑/)
   assert.equal(scans, first)
   f.run({ op: 'remove', refs: [f.result] })
   assert.match(await step(600), /copy 200 \/ assistant 55 tokens。$/)

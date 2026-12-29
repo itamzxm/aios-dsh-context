@@ -82,15 +82,16 @@ function historicalHints(f, input) {
 
 test('read hints are enabled independently of the legacy no-argument trim and are resident with both executors', () => {
   const f = fixture()
-  assert.equal(f.switches.selfManagedContext(), false)
+  assert.equal(f.switches.selfManagedContext(), true)
+  f.config.selfManagedContext = false
   assert.equal(f.switches.receiptHints(), true)
   assert.equal(f.definition.name, 'aios_context_history')
   assert.equal(f.definition.output.schema.type, 'json')
   assert.equal(f.when({ agent: f.agent }), true)
   const { ctx, tools, refresh, activatePtc } = f.owner
   registerSelfTrimTool(ctx, defineTool, { enabled: f.switches.selfManagedContext })
-  installToolSchemas(ctx, defineTool, f.record, () => true, { resident: [] })
-  tools.register(defineTool({ name: 'other', description: 'deferred example', parameters: {},
+  installToolSchemas(ctx, defineTool, f.record, () => true)
+  tools.register(defineTool({ name: 'read', description: 'deferred example', parameters: {},
     output: { schema: { type: 'string' }, render: () => [] }, execute: () => '' }))
   refresh(f.agent)
   const schema = ctx.get('aiosToolSchemas')
@@ -104,14 +105,14 @@ test('read hints are enabled independently of the legacy no-argument trim and ar
   const next = ToolStep.capture(tools, f.agent)
   schema.project({ sections: [] }, f.agent, f.agent.options, next)
   assert.ok(schema.projectNative(next.declarations, next).some(item => item.name === 'aios_trim_context'))
-  assert.equal(shown.some(item => item.name === 'other'), false)
+  assert.equal(shown.some(item => item.name === 'read'), false)
   const ptc = activatePtc(), ptcStep = ToolStep.capture(tools, f.agent)
   const presented = schema.project({ sections: [{ name: 'tools:sdk', text: ptc.renderSdk(ptcStep) }] },
     f.agent, f.agent.options, ptcStep)
   assert.match(presented.sections[0].text, /aios_context_history:/)
   assert.match(presented.sections[0].text.split('### 按需工具')[0], /aios_trim_context:/)
   assert.match(presented.sections[0].text, /aios_tool_help:/)
-  assert.doesNotMatch(presented.sections[0].text.split('### 按需工具')[0], /\bother:/)
+  assert.doesNotMatch(presented.sections[0].text.split('### 按需工具')[0], /\bread:/)
   f.when = ({ agent }) => { refresh(agent); return ptc.bindings(agent).some(tool => tool.name === f.definition.name) }
   f.config.receiptHints = false
   assert.equal(f.when({ agent: f.agent }), false)
@@ -170,6 +171,10 @@ test('missing operations reject without changing history and direct callers to l
     assert.deepEqual(f.run({ op: 'status' }), status)
   }
   assert.equal(f.definition.parameters.op.required, true)
+  for (const prompt of [f.definition.description, f.run({ op: 'help' }).help]) {
+    assert.match(prompt, /no longer needed for the current task.*active requirements, key evidence and unfinished work/)
+    assert.doesNotMatch(prompt, /cache|recalc|preservedPrefix/i)
+  }
   assert.equal(Object.hasOwn(f.status, 'stats'), false)
   assert.equal(f.run({ op: 'list', refs: [ref] }).receipts[0].ref, ref)
 })
@@ -456,8 +461,12 @@ test('stats exposes details on demand and never prices a partial observation', (
   const addStep = (step, usage) => {
     f.append('step/start', { turn: 1, step }, { time: 2000 })
     f.append('assistant/message', { turn: 1, step, usage, message: { id: 'm' + step, role: 'assistant', content: text('ok') } }, { time: 3200 })
-    return f.run({ op: 'stats' }).lastMeasuredStep
+    const standard = f.run({ op: 'stats' }).lastMeasuredStep
+    assert.doesNotMatch(JSON.stringify(standard), /cache|estimatedCost|¥/i)
+    assert.match(standard.details, /ctx/)
+    return f.run({ op: 'stats', billing: true }).lastMeasuredStep
   }
+  assert.throws(() => f.run({ op: 'stats', billing: 'false' }), /boolean/)
   const details = addStep(1, usage)
   assert.match(details.details, /in 6,576 .*cached 34,944.*out 481 .*1.2s/)
   assert.equal(details.estimatedCost.currency, 'CNY')

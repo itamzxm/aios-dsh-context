@@ -130,7 +130,7 @@ test('a missing window or watermark disables only the delta arm', () => {
 })
 
 test('config is normalized and never throws on junk', () => {
-  assert.deepEqual(resolveMeterConfig(undefined), { enabled: false, minStepGap: 20, minWaterMarkDelta: 0.05 })
+  assert.deepEqual(resolveMeterConfig(undefined), { enabled: true, minStepGap: 20, minWaterMarkDelta: 0.05 })
   assert.deepEqual(resolveMeterConfig({ enabled: true, minStepGap: 3, minWaterMarkDelta: 0.1 }),
     { enabled: true, minStepGap: 3, minWaterMarkDelta: 0.1 })
   assert.deepEqual(resolveMeterConfig({ enabled: 'yes', minStepGap: -2, minWaterMarkDelta: 9 }),
@@ -304,7 +304,7 @@ test('the epoch drain treats an old meter line as a snapshot-shaped candidate', 
   assert.deepEqual(dropped, [old.id], 'only the stale meter line is a candidate')
 })
 
-// --- default off --------------------------------------------------------------------
+// --- default on  --------------------------------------------------------------------
 
 function fakeCtx() {
   const handlers = []
@@ -320,9 +320,9 @@ function fakeCtx() {
 const decisionWith = (messages = []) => ({ kind: 'enter', messages })
 const agentWith = session => ({ session, options: { provider: 'workbuddy', model: 'deepseek-v4.1-flash' } })
 
-test('with no config at all the meter appends nothing and calls next once', async () => {
+test('the default meter appends a notice and calls next once', async () => {
   const ctx = fakeCtx()
-  const { stats } = registerStepMeter(ctx, { config: () => undefined })
+  const { stats } = registerStepMeter(ctx, { createUserMessage: stub })
   const session = fakeSession([
     { type: 'step/start', time: 1, data: { turn: 1, step: 1 } },
     { type: 'assistant/message', time: 2, data: { turn: 1, step: 1, usage: realUsage } },
@@ -332,9 +332,10 @@ test('with no config at all the meter appends nothing and calls next once', asyn
   const decision = await ctx.handlers[0]({ agent: agentWith(session), signal: { aborted: false } },
     async () => { calls++; return decisionWith(before) })
   assert.equal(calls, 1)
-  assert.equal(decision.messages.length, 1)
-  assert.equal(decision.messages[0], before[0], 'the host decision is passed through unchanged')
-  assert.equal(stats.emitted, 0)
+  assert.equal(decision.messages.length, 2)
+  assert.equal(decision.messages[0], before[0])
+  assert.ok(isMeterMessage(decision.messages[1]))
+  assert.equal(stats.emitted, 1)
 })
 
 test('meter.enabled false is off even when the knobs are set', async () => {

@@ -101,6 +101,16 @@ test('invalid, empty and cross-session selectors fail without an edit', async ()
     { text: '样本', sessionId: 'other' }]) await rejectsUnchanged(f, input)
 })
 
+test('fold rejects misplaced action and summary with a dry-run correction and no write', () => {
+  const f = sample(), events = structuredClone(f.events)
+  const input = { op: 'fold', refs: [f.reply], preview: true }
+  for (const extras of [{ action: 'fold' }, { summary: 'test' }, { action: 'fold', summary: 'test' }]) {
+    assert.throws(() => f.run({ ...input, ...extras }), /omit both action and summary.*preview:true/)
+  }
+  assert.deepEqual(f.run(input).refs, [f.reply])
+  assert.deepEqual(f.events, events)
+})
+
 test('inherited history is excluded and a session change invalidates pending regex hits', async () => {
   const f = sample(), before = structuredClone(f.events)
   f.session.inheritedEventCount = f.reply + 1

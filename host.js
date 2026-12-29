@@ -3,6 +3,9 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+// Cordis in DSH 0.4.0-rc.1 exposes only the numeric state.
+export const isFiberReady = fiber => fiber?.isReady ?? fiber?.state === 2
+
 function resolveHostRequire() {
   const candidates = [
     join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'),

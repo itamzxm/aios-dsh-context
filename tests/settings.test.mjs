@@ -41,10 +41,10 @@ async function setup(t, { home = true, settings, config = {} } = {}) {
 
 test('simultaneous saves keep both edits live and on disk', async t => {
   const { call, switches, path } = await setup(t)
-  const saved = await Promise.all([call({ readDedup: false }), call({ meter: true })])
+  const saved = await Promise.all([call({ readDedup: false }), call({ meter: false })])
   const disk = JSON.parse(await readFile(path, 'utf8')).values
   assert.deepEqual({ status: saved.map(r => r.status), disk, live: [switches.readDedup(), switches.meter()] },
-    { status: [200, 200], disk: { readDedup: false, meter: true }, live: [false, true] })
+    { status: [200, 200], disk: { readDedup: false, meter: false }, live: [false, false] })
 })
 
 test('state is read-only without either a store or profile writer', async t => {
@@ -67,6 +67,20 @@ test('plugin-only saves report their destination and fastsh requires restart', a
   assert.deepEqual(saved.overridden.sort(), ['epochDrain', 'fastsh'])
   assert.equal(saved.savedTo, 'plugin')
   assert.equal(saved.restartRequired, true)
+})
+
+test('first mount and remount honor profile values and retained plugin overrides', async t => {
+  const { call, path } = await setup(t)
+  const initial = await call()
+  assert.equal(initial.values.meter, true)
+  assert.equal(initial.values.selfManagedContext, true)
+  const saved = await call({ meter: false, selfManagedContext: false })
+  assert.equal(saved.restartRequired, false)
+  const stored = await readOverrides(path, true)
+  assert.deepEqual(stored, { meter: false, selfManagedContext: false })
+  assert.deepEqual(createSwitches({}, () => stored).all(), saved.values)
+  assert.deepEqual(createSwitches(stored).all(), saved.values)
+  assert.deepEqual(createSwitches({}).all(), initial.values)
 })
 
 test('explicit pwsh coexistence survives settings reload', async t => {
