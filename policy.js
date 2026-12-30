@@ -194,11 +194,7 @@ export async function apply(ctx, config = {}) {
   const stepMeter = registerStepMeter(ctx, {
     cleanupTools: () => ({ history: switches.receiptHints(), trim: switches.selfManagedContext() }),
     usageHint: agent => switches.receiptHints() ? cleanupUsage(agent.session, committedMessages(agent)) : '',
-    config: () => ({
-      enabled: switches.meter(),
-      minStepGap: readPath(config, ['meter', 'minStepGap']),
-      minWaterMarkDelta: readPath(config, ['meter', 'minWaterMarkDelta']),
-    }),
+    switches,
     permit,
   })
 

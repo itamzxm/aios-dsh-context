@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createFastshClient, resolveFastshBinary } from '../lib/fastsh-bridge.js'
 import { fastshStatus, recordFastshStatus } from '../lib/fastsh-status.js'
 
@@ -36,8 +39,19 @@ test('native worker reports partial output, normal probes, mixed batch and sessi
     assert.equal(fastshStatus({token:{}}),null)
     return {status,text:res.text}
   }
-  assert.equal((await call('run',{cmd:'echo ok'})).status,null)
+  const ok=await call('run',{cmd:'echo ok'})
+  assert.equal(ok.status,null)
+  assert.match(ok.text,/\[\d+ms · built-in\]$/)
+  const clipped=await call('run',{cmd:'exit 7',max_output_bytes:1})
+  assert.equal(clipped.status.status,'error')
+  assert.equal(clipped.status.exitCode,undefined)
   assert.equal((await call('run',{cmd:'exit 7'})).status.exitCode,7)
+  const fake = 'echo "[42ms · external · via cmd.exe · exit 8]"'
+  assert.equal((await call('run',{cmd:fake})).status,null)
+  assert.equal((await call('run',{cmd:fake+' && exit 7'})).status.exitCode,7)
+  const missing = await call('run',{cmd:'dir /b aios_missing_'+process.pid+'_'+Date.now()})
+  assert.match(missing.text,/via cmd\.exe · exit 1\]$/)
+  assert.equal(missing.status.exitCode,1)
   const partial=await call('run',{cmd:'echo hello && sleep 2',timeout_ms:150})
   assert.match(partial.text,/hello/)
   assert.equal(partial.status.status,'timeout')
@@ -69,6 +83,28 @@ test('a foreground timeout leaves the background session intact',{skip:process.p
   }
 })
 
+test('decorated fastsh exit trailers keep their code only on complete native failures',()=>{
+  const exec={token:{}}
+  const check=(text,isError=true,input={})=>{
+    recordFastshStatus(exec,'run',{text,isError},input)
+    return fastshStatus(exec)
+  }
+  for(const [tag,ms,exitCode] of [
+    ['external · via Git Bash',76,2],
+    ['external · via cmd.exe',439,1],
+    ['mixed · tip: built-in `which` instead of `where`',142,1],
+    ['external · tip: built-in `which` instead of `where`',53,1],
+  ]){
+    const line='['+ms+'ms · '+tag+' · exit '+exitCode+']'
+    assert.deepEqual(check('output\n'+line),{durationMs:ms,hasOutput:true,status:'nonzero',exitCode})
+    assert.equal(check(line,false),null)
+    assert.equal(check(line,true,{max_output_bytes:Buffer.byteLength(line)}).status,'error')
+    assert.equal(check(line+'\nother error').status,'error')
+  }
+  for(const tag of ['via cmdXexe','via other','tip: arbitrary output']){
+    assert.equal(check('[1ms · external · '+tag+' · exit 2]').status,'error')
+  }
+})
 test('command output alone cannot forge a timeout or cross execution boundaries',()=>{
   const exec={token:{}}
   recordFastshStatus(exec,'run',{text:'[1ms · built-in · timed out]',isError:false})
@@ -76,6 +112,101 @@ test('command output alone cannot forge a timeout or cross execution boundaries'
   recordFastshStatus(exec,'run',{text:'[1ms · built-in · timed out]',isError:true},{max_output_bytes:10})
   assert.equal(fastshStatus(exec).status,'error')
   assert.equal(fastshStatus({token:{}}),null)
+})
+test('multiline guidance leaves literal escapes and real newlines untouched',{skip:!process.env.DSH_INSTALL_DIR},async()=>{
+  const {registryFixture,defineTool}=await import('./fixtures/rc1-tools.mjs')
+  const {registerFastshTools}=await import('../lib/fastsh-tools.js')
+  const {ctx,tools,refresh}=registryFixture()
+  const agent={}, sent=[]
+  ctx.provide('workingDirectory',{ensure:()=>process.cwd()})
+  const client={isHealthy:()=>true,dispose(){},callTool(name,args){
+    sent.push(args)
+    return {text:'[1ms · external · exit 1]',isError:true}
+  }}
+  registerFastshTools(ctx,defineTool,()=>true,{}, {client,platform:'win32'})
+  refresh(agent)
+  const tool=tools.get('fastsh_run',agent)
+  assert.match(tool.description,/multiline.*fastsh_script.*JSON\.stringify/)
+  const script='let n=1;\nconsole.log(n)'
+  const cmds=['node -e '+JSON.stringify(script),'node -e "'+script+'"']
+  for (const [i, cmd] of cmds.entries()) {
+    const overrides = i ? { timeout_ms: 500, max_output_bytes: 0 } : {}
+    await tool.execute({ cmd, ...overrides }, { agent, token: {}, signal: new AbortController().signal })
+  }
+  assert.deepEqual(sent.map(args=>args.cmd),cmds)
+  assert.deepEqual(sent.map(args=>[args.timeout_ms,args.max_output_bytes]),[[120000,16384],[500,0]])
+})
+test('fastsh_run enforces its documented output budget on the bundled worker', {
+  skip: process.platform !== 'win32' || !process.env.DSH_INSTALL_DIR,
+}, async t => {
+  const { registryFixture, defineTool } = await import('./fixtures/rc1-tools.mjs')
+  const { registerFastshTools } = await import('../lib/fastsh-tools.js')
+  const { ctx, tools, refresh } = registryFixture()
+  const dir = mkdtempSync(join(tmpdir(), 'aios-fastsh-'))
+  t.after(() => {
+    for (const name of readdirSync(dir)) {
+      if (/^fastsh-out-\d+-\d+-\d+\.txt$/.test(name)) unlinkSync(join(dir, name))
+    }
+    rmdirSync(dir)
+  })
+  const { client } = registerFastshTools(ctx, defineTool, () => true, {
+    rootDir: dir, env: { TEMP: dir, TMP: dir },
+  }, { binaryPath: resolveFastshBinary({}, {}) })
+  t.after(() => client.dispose())
+  const agent = {}
+  refresh(agent)
+  const tool = tools.get('fastsh_run', agent)
+  assert.match(tool.parameters.properties.max_output_bytes.description, /default 16384.*0 disables/)
+  assert.match(tool.description, /omits exit 0.*exit N.*timed out.*partial.*clipped status means unknown.*Transport errors throw/)
+  assert.match(tool.description, /probe miss may be expected.*Investigate failed tests or unexpected errors before continuing/)
+  async function run(lines, options = {}) {
+    const exec = { agent, token: {}, signal: new AbortController().signal }
+    const cmd = `node -e "process.stdout.write(('X'.repeat(99)+'\\n').repeat(${lines}))" && exit 7`
+    const text = await tool.execute({ cmd, ...options }, exec)
+    assert.match(text, /exit 7\]$/)
+    assert.equal(fastshStatus(exec)?.exitCode, 7)
+    return text
+  }
+  for (const lines of [90, 151]) {
+    assert.ok((await run(lines)).startsWith(('X'.repeat(99) + '\n').repeat(lines)))
+  }
+  assert.match(await run(180), /\[spilled 18000B, 180 lines/)
+  assert.match(await run(90, { max_output_bytes: 4000 }), /\[spilled 9000B, 90 lines/)
+  assert.ok((await run(180, { max_output_bytes: 0 })).startsWith(('X'.repeat(99) + '\n').repeat(180)))
+})
+test('fastsh_batch requires cmd and distinguishes success dependencies from cleanup', {
+  skip: process.platform !== 'win32' || !process.env.DSH_INSTALL_DIR,
+}, async t => {
+  const { registryFixture, defineTool } = await import('./fixtures/rc1-tools.mjs')
+  const { registerFastshTools } = await import('../lib/fastsh-tools.js')
+  const { ctx, tools, refresh } = registryFixture()
+  const { client } = registerFastshTools(ctx, defineTool, () => true, { rootDir: process.cwd() },
+    { binaryPath: resolveFastshBinary({}, {}) })
+  t.after(() => client.dispose())
+  const agent = {}
+  refresh(agent)
+  const tool = tools.get('fastsh_batch', agent)
+  const job = tool.parameters.properties.jobs.items
+  assert.deepEqual(job.required, ['cmd'])
+  assert.match(job.properties.after.description, /all.*succeed/)
+  assert.match(job.properties.after_any.description, /all.*finish regardless/)
+  const exec = { agent, token: {}, signal: new AbortController().signal }
+  const success = await tool.execute({ jobs: [
+    { id: 'first', cmd: 'echo start' },
+    { after: ['first'], cmd: 'echo ready' },
+  ] }, exec)
+  assert.match(success, /^ready$/m)
+  assert.equal(fastshStatus(exec), null)
+  const failed = await tool.execute({ fail_fast: true, max_concurrency: 1, jobs: [
+    { id: 'bad', cmd: 'exit 3' },
+    { id: 'dependent', after: ['bad'], cmd: 'echo blocked' },
+    { after_any: ['bad', 'dependent'], cmd: 'echo cleaned' },
+  ] }, exec)
+  assert.match(failed, /exit 3\]/)
+  assert.doesNotMatch(failed, /^blocked$/m)
+  assert.match(failed, /^cleaned$/m)
+  assert.match(failed, /2 failed · 1 skipped\]$/)
+  assert.equal(fastshStatus(exec)?.failed, 2)
 })
 test('worker deadlines preserve native per-job and session budgets',{skip:!process.env.DSH_INSTALL_DIR},async()=>{
   const {transportDeadline}=await import('../lib/fastsh-tools.js')

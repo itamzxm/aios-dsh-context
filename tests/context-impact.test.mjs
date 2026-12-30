@@ -59,7 +59,7 @@ test('changing only the cache split leaves task review, selection, preview and r
     const usage = { totalTokens: 5000, outputTokens: 100, inputTokens: 4900 - cacheReadTokens, cacheReadTokens }
     f.events.push({ type: 'assistant/message', data: { turn: 2, step: 1, usage, message: { role: 'assistant', content: [] } } })
     let handler
-    registerStepMeter({ on(_, fn) { handler = fn } }, { config: { enabled: true }, createUserMessage: m => ({ role: 'user', ...m }),
+    registerStepMeter({ on(_, fn) { handler = fn } }, { createUserMessage: m => ({ role: 'user', ...m }),
       usageHint: agent => cleanupUsage(agent.session, committedMessages(agent)) })
     const notice = await handler({ agent: f.agent }, async () => ({ kind: 'enter', messages: [] }))
     const reminder = notice.messages[0].content[0].text
@@ -160,7 +160,7 @@ test('only emitted cleanup notices scan projected history and rank visible eligi
   let handler, scans = 0
   const derive = f.session.deriveMessages
   f.session.deriveMessages = () => { scans++; return derive() }
-  registerStepMeter({ on(_, fn) { handler = fn } }, { config: { enabled: true }, createUserMessage: m => ({ role: 'user', ...m }),
+  registerStepMeter({ on(_, fn) { handler = fn } }, { createUserMessage: m => ({ role: 'user', ...m }),
     usageHint: agent => cleanupUsage(agent.session, committedMessages(agent)) })
   f.events.push({ type: 'request/context', data: { model: 'script', contextWindow: 1000 } })
   const step = async totalTokens => {

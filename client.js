@@ -48,7 +48,7 @@ window.__ModuleLoader__.load({
         fastshFound: '已找到二进制',
         fastshMissing: '未找到二进制',
         fastshMounted: '挂载状态',
-        fastshMountValue: '已挂载 fastsh_run / fastsh_batch / fastsh_session',
+        fastshMountValue: '已挂载 fastsh_run / fastsh_script / fastsh_batch / fastsh_session',
         fastshNotMounted: '未挂载',
         fastshPath: '路径',
         fastshVersion: '版本',
@@ -75,12 +75,12 @@ window.__ModuleLoader__.load({
         conflict: '配置已在别处修改，请重新加载后再改。',
         reload: '重新加载',
         needRestart: '标记「需重启宿主」的开关在重启后生效。',
-        budgetLabel: '入口防爆门槛',
-        budgetHint: '当前 {value} B（上限 {max} B）。调高=更少截断、更多 token；调低=更早截断、更省 token。默认 24576 B。',
+        budgetLabel: '长回执预览门槛',
+        budgetHint: '默认 24576 B，上限 {max} B。调低后更早显示预览，调高后保留更多原文。行数门槛不变。',
         budgetValue: '{value} B',
         // switches
         'fastsh.name': '内置 fastsh 执行层',
-        'fastsh.hint': '默认开启，通过常驻进程执行 shell 命令。关闭后可使用官方 pwsh。',
+        'fastsh.hint': '默认开启，可在本机执行命令和多行 Python 或 Node.js 脚本。脚本需要本机安装相应解释器。需要官方 pwsh 沙箱时，请关闭此项并重启 DSH。',
         'fastsh.replacePwsh.name': '遮蔽官方 pwsh',
         'fastsh.replacePwsh.hint': '默认开启。fastsh 生效时隐藏官方 pwsh、pwsh_persistent 及其提示。关闭后两套工具并存。',
         'readDedup.name': '重复读去重',
@@ -89,8 +89,18 @@ window.__ModuleLoader__.load({
         'epochDrain.hint': '上下文涨到阈值后把旧快照折叠成占位、把长回执换成可补读的指针。关掉后历史不主动清理，上下文涨得快，更早触发压缩；已经折叠过的部分不会还原。',
         'pathGroups.name': '路径分组折叠',
         'pathGroups.hint': 'glob / grep 的长路径列表按父目录归并。关掉后原样展开：看着更直观，但同样的结果要多花不少 token。',
-        'meter.name': '上下文用量计',
-        'meter.hint': '默认开启。在请求尾部显示上下文已用量、上限、占比和剩余量。缺少上限时只显示已用量。开启“历史编辑与会话便签”后，可用 aios_context_history 的 stats 查看上下文构成。加上 billing:true 可查最近一步的输入、缓存、输出、耗时及可估算的费用。',
+        'meter.name': '上下文清理提醒',
+        'meter.hint': '只在提醒 AI 清理上下文时附上用量。AI 可以跳过，提醒本身不会删除内容。',
+        'meterStartPercent.name': '首次提醒',
+        'meterGrowthPercent.name': '增长间隔',
+        'meterDeepPercent.name': '深入检查',
+        'meterOnPhase.name': '任务阶段变化时也提醒',
+        'meterOnPhase.hint': '达到首次提醒门槛后，进入执行、验证等新阶段时，不必等到下个增长间隔。',
+        'meter.plan': '占用达到 {start}% 时首次提醒。此后每累计新增窗口容量的 {growth}% 再提醒，减少的用量不抵扣。达到 {deep}% 时提醒深入检查。',
+        'meter.range': '请填写 1 到 100 之间的整数。',
+        'meter.order': '首次提醒的占比必须低于深入检查的占比。',
+        'meter.invalid': '已有提醒设置无效，当前显示的是生效值。请检查以下设置：{fields}。',
+        'meter.noTools': '请开启「立即清理」或「历史编辑与会话便签」，否则不会发送提醒。',
         'selfManagedContext.name': '自管上下文（立即清理）',
         'selfManagedContext.hint': '允许 AI 请求现在清理一次，由插件决定可清理的内容。默认开启。这个开关只控制立即清理，历史工具有独立开关。',
         'receiptHints.name': '历史编辑与会话便签',
@@ -132,7 +142,7 @@ window.__ModuleLoader__.load({
         fastshFound: 'Binary found',
         fastshMissing: 'Binary not found',
         fastshMounted: 'Mount state',
-        fastshMountValue: 'fastsh_run / fastsh_batch / fastsh_session mounted',
+        fastshMountValue: 'fastsh_run / fastsh_script / fastsh_batch / fastsh_session mounted',
         fastshNotMounted: 'Not mounted',
         fastshPath: 'Path',
         fastshVersion: 'Version',
@@ -159,11 +169,11 @@ window.__ModuleLoader__.load({
         conflict: 'Configuration changed elsewhere. Reload before editing again.',
         reload: 'Reload',
         needRestart: 'Switches marked “needs host restart” apply after the host restarts.',
-        budgetLabel: 'Entry ceiling',
-        budgetHint: 'Currently {value} B (max {max} B). Raise = fewer truncations, more tokens; lower = truncate earlier, fewer tokens. Default 24576 B.',
+        budgetLabel: 'Long output preview threshold',
+        budgetHint: 'Default 24576 B, maximum {max} B. Lower it to show previews sooner or raise it to keep more text. Line thresholds stay the same.',
         budgetValue: '{value} B',
         'fastsh.name': 'Built-in fastsh executor',
-        'fastsh.hint': 'On by default. Runs shell commands with a persistent worker. Turn off to use the official pwsh.',
+        'fastsh.hint': 'On by default. Runs commands and multiline Python or Node.js scripts locally. Scripts require the corresponding runtime. To use the official pwsh sandbox, turn this off and restart DSH.',
         'fastsh.replacePwsh.name': 'Shadow the official pwsh',
         'fastsh.replacePwsh.hint': 'On by default. Hides the official pwsh and pwsh_persistent tools and their prompts while fastsh is active. Turn off to keep both sets of tools available.',
         'readDedup.name': 'Duplicate read dedup',
@@ -172,8 +182,18 @@ window.__ModuleLoader__.load({
         'epochDrain.hint': 'Once the context passes its threshold, old snapshots fold into placeholders and long receipts become recoverable pointers. Turned off, history is not pruned proactively: the context grows faster and compaction arrives sooner. Anything already folded stays folded.',
         'pathGroups.name': 'Path grouping',
         'pathGroups.hint': 'Long glob / grep path lists are merged by parent directory. Turned off, they render as-is: easier to eyeball, but the same result costs noticeably more tokens.',
-        'meter.name': 'Context usage meter',
-        'meter.hint': 'On by default. Shows context used, limit, percentage and remaining tokens at the request tail. Without a limit, only usage is shown. Enable History edits and session notes to inspect context size with aios_context_history stats. Add billing:true for last-step input, cache, output, duration and cost estimates when available.',
+        'meter.name': 'Context cleanup reminders',
+        'meter.hint': 'When a cleanup tool is available, the model gets usage details only with cleanup reminders. It can skip cleanup. Reminders never delete content.',
+        'meterStartPercent.name': 'First reminder',
+        'meterGrowthPercent.name': 'Growth interval',
+        'meterDeepPercent.name': 'Deep review',
+        'meterOnPhase.name': 'Also remind at phase changes',
+        'meterOnPhase.hint': 'After the first threshold, entering a new phase such as testing can trigger a reminder before the next growth interval.',
+        'meter.plan': 'First remind at {start}% usage. Remind again for every {growth}% of the window added. Decreases do not offset growth. Request a deeper review at {deep}%.',
+        'meter.range': 'Enter a whole number from 1 to 100.',
+        'meter.order': 'The first reminder must be below the deep review threshold.',
+        'meter.invalid': 'Showing effective values. Check these invalid saved settings: {fields}.',
+        'meter.noTools': 'Enable Trim now or History edits and session notes to receive reminders.',
         'selfManagedContext.name': 'Self-managed context (trim now)',
         'selfManagedContext.hint': 'Lets the model request an immediate trim. The plugin decides what can be removed. On by default. History tools have a separate switch.',
         'receiptHints.name': 'History edits and session notes',
@@ -213,6 +233,16 @@ window.__ModuleLoader__.load({
       throw error;
     }
 
+    function meterError(spec, draft) {
+      const fields = spec.filter(item => item.dependsOn === 'meter' && item.kind === 'number');
+      const invalid = fields.filter(({ id, min, max }) =>
+        !Number.isInteger(draft[id]) || draft[id] < min || draft[id] > max);
+      if (invalid.length) return { text: 'meter.range', ids: invalid.map(item => item.id) };
+      if (draft.meterStartPercent >= draft.meterDeepPercent) {
+        return { text: 'meter.order', ids: ['meterStartPercent', 'meterDeepPercent'] };
+      }
+    }
+
     const store = {
       state: null,
       error: null,
@@ -249,6 +279,16 @@ window.__ModuleLoader__.load({
 
       patch(id, value) {
         if (store.busy) return;
+        if (id === 'meter' && !value) {
+          // A disabled field must never leave Save blocked by an incomplete edit.
+          const resetInvalid = () => {
+            const error = meterError(store.state.spec, store.draft);
+            for (const key of error?.ids ?? []) store.draft[key] = store.state.values[key];
+            return error?.text;
+          };
+          // Restoring an empty start or deep input can reveal a pair conflict.
+          if (resetInvalid() === 'meter.range') resetInvalid();
+        }
         store.draft[id] = value;
         store.notice = null;
         store.emit();
@@ -277,6 +317,7 @@ window.__ModuleLoader__.load({
 
       async save() {
         if (store.busy || !store.state || !store.isDirty()) return;
+        if (meterError(store.state.spec, store.draft)) return;
         const patch = {};
         for (const [id, value] of Object.entries(store.draft)) {
           if (store.state.values[id] !== value) patch[id] = value;
@@ -341,6 +382,41 @@ window.__ModuleLoader__.load({
           h('div', { className: 'aios-toggle-hint' }, hint),
         ),
         h(SwitchControl, { checked, label: title, disabled, onChange }),
+      );
+    }
+
+    function ReminderOptions({ items, draft, disabled, error, invalidSettings }) {
+      const t = RT.t;
+      const fields = items.filter(item => item.kind === 'number');
+      const phase = items.find(item => item.id === 'meterOnPhase');
+      return h('div', { className: 'aios-reminders', role: 'group', 'aria-label': t('meter.name') },
+        h('div', { className: 'aios-reminder-fields' }, fields.map(item => {
+          const title = t(item.id + '.name');
+          return h('label', { key: item.id },
+            h('span', null, title),
+            h('span', { className: 'aios-percent' },
+              h('input', {
+                type: 'number', inputMode: 'numeric', required: true, disabled,
+                min: item.min, max: item.max, step: item.step, value: draft[item.id],
+                'aria-label': title, 'aria-invalid': Boolean(error?.ids.includes(item.id)),
+                onChange: event => store.patch(item.id, event.target.value === '' ? '' : event.target.valueAsNumber),
+              }),
+              h('span', null, item.unit),
+            ),
+          );
+        })),
+        error ? h('div', { className: 'aios-meter-error', role: 'alert' }, t(error.text))
+          : h('div', { className: 'aios-toggle-hint', 'aria-live': 'polite' }, formatTemplate(t('meter.plan'), {
+            start: draft.meterStartPercent, growth: draft.meterGrowthPercent, deep: draft.meterDeepPercent,
+          })),
+        phase ? h(ToggleRow, {
+          title: t(phase.id + '.name'), hint: t(phase.id + '.hint'), checked: draft[phase.id], disabled,
+          onChange: () => store.patch(phase.id, !draft[phase.id]),
+        }) : null,
+        invalidSettings?.length ? h('div', { className: 'aios-meter-error', role: 'status' },
+          formatTemplate(t('meter.invalid'), { fields: invalidSettings.map(id => t(id + '.name')).join(', ') })) : null,
+        !draft.receiptHints && !draft.selfManagedContext ?
+          h('div', { className: 'aios-meter-error', role: 'status' }, t('meter.noTools')) : null,
       );
     }
 
@@ -413,6 +489,7 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'aios-btn aios-btn-sm', onClick: () => store.refresh() }, t('retry')),
       );
       const disabled = !data.writable || snap.busy;
+      const reminderError = meterError(data.spec, snap.draft);
       const groups = [
         ['context', t('groupContext')],
         ['exec', t('groupExec')],
@@ -430,11 +507,12 @@ window.__ModuleLoader__.load({
         h(StatusBlock, { state: data }),
         groups.map(([group, label]) => {
           const items = data.spec.filter(item => item.group === group).sort((a, b) => a.order - b.order);
+          const reminders = items.filter(item => item.dependsOn === 'meter');
           if (!items.length) return null;
           return h('section', { key: group, className: 'aios-group' },
             h('div', { className: 'aios-group-title' }, label),
             h('div', { className: 'aios-card' },
-              items.map(item => {
+              items.filter(item => item.dependsOn !== 'meter').map(item => {
                 const badge = { label: t(item.scope === 'restart' ? 'restartBadge' : 'liveBadge'),
                   kind: item.scope };
                 if (item.kind === 'number') {
@@ -460,7 +538,7 @@ window.__ModuleLoader__.load({
                     ),
                   );
                 }
-                return h(ToggleRow, {
+                const row = h(ToggleRow, {
                   key: item.id,
                   title: t(item.id + '.name'),
                   hint: t(item.id + '.hint'),
@@ -469,6 +547,10 @@ window.__ModuleLoader__.load({
                   badge,
                   onChange: () => store.patch(item.id, !snap.draft[item.id]),
                 });
+                if (item.id !== 'meter' || !reminders.length) return row;
+                return h('div', { key: item.id, className: 'aios-reminder-section' }, row,
+                  snap.draft.meter ? h(ReminderOptions, { items: reminders, draft: snap.draft, disabled,
+                    error: reminderError, invalidSettings: data.invalidSettings }) : null);
               }),
             ),
           );
@@ -487,7 +569,7 @@ window.__ModuleLoader__.load({
           }, t('discard')),
           h('button', {
             type: 'button', className: 'aios-btn aios-btn-primary',
-            disabled: Boolean(snap.busy || !snap.dirty || !data.writable),
+            disabled: Boolean(snap.busy || !snap.dirty || !data.writable || reminderError),
             onClick: () => store.save(),
           }, t(snap.busy ? 'saving' : 'save')),
         ),
@@ -534,6 +616,15 @@ window.__ModuleLoader__.load({
 .aios-switch.is-on{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}
 .aios-switch.is-on .aios-switch-knob{transform:translateX(16px);background:var(--dsw-alias-label-on-color)}
 .aios-range{flex:none;width:160px}
+.aios-reminders{padding:12px 14px;margin:0 0 5px;border-radius:9px;background:var(--dsw-alias-bg-layer-3);font-size:12px}
+.aios-reminder-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:12px;margin-bottom:9px}
+.aios-reminder-fields label{display:flex;flex-direction:column;gap:5px;min-width:0}
+.aios-percent{display:flex;align-items:center;gap:4px;padding:0 10px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l3);border-radius:7px;color:var(--dsw-alias-label-secondary)}
+.aios-percent:focus-within{border-color:var(--dsw-alias-state-business-primary)}
+.aios-percent:has([aria-invalid=true]){border-color:var(--dsw-alias-state-error-primary)}
+.aios-percent input{min-width:0;width:100%;height:32px;border:0;background:transparent;outline:none;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-variant-numeric:tabular-nums}
+.aios-reminders .aios-toggle-row{padding:10px 0 0}
+.aios-meter-error{margin-top:6px;color:var(--dsw-alias-state-error-primary);line-height:1.5}
 .aios-group{display:flex;flex-direction:column;gap:8px}
 .aios-group-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);letter-spacing:.01em}
 .aios-status{border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-card-fill);padding:11px 14px;display:flex;flex-direction:column;gap:8px}

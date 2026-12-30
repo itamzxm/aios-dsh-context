@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fixture, sample, text, config, reconstructProjectedRequest, committedMessages } from './fixtures/history.mjs'
-import { createRequestMaintenance, registerRuntimeContextRequestPruning } from '../lib/request-maintenance.js'
+import { registerSelfTrimTool, selfTrimTool } from '../lib/self-trim.js'
+import { drainMetadata, projectEpoch } from '../lib/epoch-drain.js'
+import { registryFixture, defineTool } from './fixtures/rc1-tools.mjs'
+import { meterMessage, meterTextFor } from '../lib/step-meter.js'
+import { createRequestMaintenance, projectionDropIds, registerRuntimeContextRequestPruning } from '../lib/request-maintenance.js'
 import { requestProjectionRecord, sourceUnits } from '../lib/receipt-contract.js'
 
 test('frozen v3 mixed tool and assistant fold reconstructs exactly', async () => {
@@ -167,7 +171,7 @@ test('complete runtime updates replace stale snapshots across routes and retries
   const recent = f.user('new-meter', 'step 2', 'aios-meter')
   Object.assign(f.events[recent].data.source, mark)
   const updated = await build(2, 'route-b')
-  assert.deepEqual(updated.map(m => m.id), ['human', 'other', 'delta', 'new', 'new-meter'])
+  assert.deepEqual(updated.map(m => m.id), ['human', 'other', 'old-meter', 'delta', 'new', 'new-meter'])
   assert.ok(updated.includes(f.events[delta].data))
   assert.deepEqual(reconstructProjectedRequest(f.events, f.session.seq - 1).messages, updated)
   assert.deepEqual(committedMessages(f.reopen().agent), updated)
@@ -176,6 +180,82 @@ test('complete runtime updates replace stale snapshots across routes and retries
   f.assistant('opaque', text('answer'), { kind: 'model', ...config, replayState: { signature: 'x' } })
   const cold = f.reopen()
   assert.deepEqual(committedMessages(cold.agent).slice(0, -1), updated)
+})
+
+function appendMeter(f, id, turn, step, reminder) {
+  const observation = { turn, step, contextWindow: 1000000, usage: { totalTokens: 410000 + step } }
+  // Older sessions can contain standalone numeric notices between reviews.
+  const notice = reminder ? meterMessage(observation, m => m, reminder) : {
+    source: { kind: 'aios-meter', form: 'notice', summary: 'step meter', version: 1 },
+    content: text(meterTextFor(observation)),
+  }
+  const ref = f.user(id, notice.content[0].text, notice.source.kind)
+  f.events[ref].data.source = notice.source
+}
+
+test('ordinary readings and review reminders append across steps, turns and reopen', async () => {
+  let f = fixture(), previous = []
+  for (const turn of [1, 2]) {
+    f.user('task-' + turn, 'current instruction')
+    for (const step of [1, 21, 41, 61, 81]) {
+      const id = turn + '-' + step
+      appendMeter(f, 'meter-' + id, turn, step, step === 21 || step === 41 ? 'review context' : undefined)
+      const location = { turn, step: step + 1 }
+      const messages = await f.build(location)
+      assert.deepEqual(messages.slice(0, previous.length), previous)
+      assert.deepEqual(messages, f.session.deriveMessages())
+      assert.equal(f.events.at(-1).type, 'step/start', 'append-only readings need no projection record')
+      previous = structuredClone(messages)
+      f.assistant('answer-' + id, text('progress'), undefined, location)
+    }
+    f = f.reopen()
+    assert.deepEqual(committedMessages(f.agent), f.session.deriveMessages())
+  }
+})
+
+test('an explicit trim retires old readings, protects a review, and survives another append', async () => {
+  const f = fixture()
+  f.user('task', 'keep')
+  await f.build({ turn: 1, step: 1 })
+  appendMeter(f, 'first', 1, 1)
+  appendMeter(f, 'review', 1, 21, 'review context')
+  appendMeter(f, 'latest', 1, 41)
+  const messages = await f.build({ turn: 1, step: 42 })
+  assert.deepEqual(messages, f.session.deriveMessages())
+  const owner = registryFixture()
+  registerSelfTrimTool(owner.ctx, defineTool, {
+    enabled: true, projectEpoch, drainMetadata, omitSafe: projectionDropIds, committedMessages,
+    appendPluginRecord: (session, type, data) => f.events.push({ seq: session.seq, type, data, ignorable: true }),
+  })
+  owner.refresh(f.agent)
+  const trim = owner.tools.get(selfTrimTool, f.agent)
+  assert.match(await trim.execute({}, { agent: f.agent, signal: new AbortController().signal }), /^Cleaned 1 /)
+  const cold = f.reopen()
+  appendMeter(cold, 'next', 2, 1, 'review again')
+  const request = await cold.build({ turn: 2, step: 2 })
+  assert.deepEqual(request.map(m => m.id), ['task', 'review', 'latest', 'next'])
+  assert.deepEqual(reconstructProjectedRequest(cold.events, cold.session.seq - 1).messages, request)
+  assert.deepEqual(committedMessages(cold.reopen().agent), request)
+})
+
+test('legacy omissions remain hidden after a later reading and a cold replay', async () => {
+  const f = fixture()
+  f.user('task', 'keep')
+  appendMeter(f, 'first', 1, 1)
+  appendMeter(f, 'review', 1, 21, 'review context')
+  appendMeter(f, 'latest', 1, 41, 'review context')
+  f.events.push({ seq: f.session.seq, type: 'step/start', data: { turn: 1, step: 42 } })
+  f.events.push({ seq: f.session.seq, type: requestProjectionRecord, ignorable: true, data: {
+    version: 1, turn: 1, step: 42, attempt: 0, omittedMessageIds: ['first', 'review'],
+  } })
+  const original = reconstructProjectedRequest(f.events, f.session.seq - 1).messages
+  const cold = f.reopen()
+  assert.deepEqual(committedMessages(cold.agent), original)
+  appendMeter(cold, 'next', 2, 1)
+  const request = await cold.build()
+  assert.deepEqual(request.map(m => m.id), ['task', 'latest', 'next'])
+  assert.deepEqual(reconstructProjectedRequest(cold.events, cold.session.seq - 1).messages, request)
+  assert.deepEqual(committedMessages(cold.reopen().agent), request)
 })
 
 test('no replacement leaves the request untouched, and new edits never cross opaque replay', async () => {
@@ -211,8 +291,8 @@ test('a replacement prevents 100 low-pressure repeats without evicting active st
     f.user('u' + turn, 'continue ' + turn)
     const messages = await f.build()
     assert.deepEqual(messages.slice(0, previous.length), previous)
-    assert.deepEqual(messages.slice(0, 4).map(m => m.id), ['task', 'current', 'state', 'meter'])
-    assert.equal(messages.length, 4 + 2 * turn)
+    assert.deepEqual(messages.slice(0, 5).map(m => m.id), ['task', 'prior-meter', 'current', 'state', 'meter'])
+    assert.equal(messages.length, 5 + 2 * turn)
     if (turn === 10 || turn === 100) assert.deepEqual(reconstructProjectedRequest(f.events, f.session.seq - 1).messages, messages)
     previous = messages
   }

@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { formatCount, formatMeterLine, formatMoney, formatSeconds, priceFor, stepCost } from '../lib/meter-format.js'
 import {
-  createSessionLedger, isMeterDue, isMeterMessage, meterDefaults, meterMessage, meterSourceKind,
-  meterTextFor, observeSession, registerStepMeter, resolveMeterConfig,
+  createSessionLedger, isMeterMessage, latestMeterDetails, meterMessage, meterSourceKind,
+  meterTextFor, observeSession, registerStepMeter,
 } from '../lib/step-meter.js'
+import { createSwitches } from '../lib/switches.js'
 import { isMeter, isSnapshot, isSnapshotKind, isTrackedKind, latestSnapshots, selectDrain } from '../lib/epoch-drain.js'
 import { projectionDropIds } from '../lib/request-maintenance.js'
 
@@ -89,55 +90,6 @@ test('counts and durations format without a locale dependency', () => {
   assert.equal(formatSeconds(undefined), undefined)
 })
 
-// --- gate ---------------------------------------------------------------------------
-
-test('the first step always emits, so a reader gets a baseline', () => {
-  assert.equal(isMeterDue({ stepIndex: 1, watermark: 40_000, contextWindow: window }), true)
-})
-
-test('a step index that did not advance is never due', () => {
-  const last = { stepIndex: 12, watermark: 40_000 }
-  assert.equal(isMeterDue({ stepIndex: 12, watermark: 900_000, contextWindow: window, last }, meterDefaults), false)
-  assert.equal(isMeterDue({ stepIndex: 11, watermark: 900_000, contextWindow: window, last }, meterDefaults), false)
-})
-
-test('the step gap alone opens the gate, at the shipped 20-step default', () => {
-  const last = { stepIndex: 1, watermark: 40_000 }
-  assert.equal(meterDefaults.minStepGap, 20)
-  assert.equal(isMeterDue({ stepIndex: 20, watermark: 40_000, contextWindow: window, last }, meterDefaults), false)
-  assert.equal(isMeterDue({ stepIndex: 21, watermark: 40_000, contextWindow: window, last }, meterDefaults), true)
-})
-
-test('a watermark jump opens the gate early, and only in proportion to the window', () => {
-  const last = { stepIndex: 1, watermark: 40_000 }
-  // 5% of a 1M window is 50,000 tokens.
-  assert.equal(isMeterDue({ stepIndex: 2, watermark: 89_999, contextWindow: window, last }, meterDefaults), false)
-  assert.equal(isMeterDue({ stepIndex: 2, watermark: 90_000, contextWindow: window, last }, meterDefaults), true)
-  // The same absolute jump on a small window is a much bigger fraction.
-  assert.equal(isMeterDue({ stepIndex: 2, watermark: 90_000, contextWindow: 200_000, last }, meterDefaults), true)
-})
-
-test('a watermark that moves backwards also counts as movement', () => {
-  const last = { stepIndex: 1, watermark: 100_000 }
-  assert.equal(isMeterDue({ stepIndex: 2, watermark: 49_000, contextWindow: window, last }, meterDefaults), true)
-})
-
-test('a missing window or watermark disables only the delta arm', () => {
-  const last = { stepIndex: 1, watermark: undefined }
-  assert.equal(isMeterDue({ stepIndex: 2, watermark: 999_999, contextWindow: window, last }, meterDefaults), false)
-  assert.equal(isMeterDue({ stepIndex: 21, watermark: 999_999, contextWindow: window, last }, meterDefaults), true)
-  assert.equal(isMeterDue({ stepIndex: 2, watermark: 999_999, contextWindow: undefined, last: { stepIndex: 1, watermark: 0 } }, meterDefaults), false)
-})
-
-test('config is normalized and never throws on junk', () => {
-  assert.deepEqual(resolveMeterConfig(undefined), { enabled: true, minStepGap: 20, minWaterMarkDelta: 0.05 })
-  assert.deepEqual(resolveMeterConfig({ enabled: true, minStepGap: 3, minWaterMarkDelta: 0.1 }),
-    { enabled: true, minStepGap: 3, minWaterMarkDelta: 0.1 })
-  assert.deepEqual(resolveMeterConfig({ enabled: 'yes', minStepGap: -2, minWaterMarkDelta: 9 }),
-    { enabled: false, minStepGap: 20, minWaterMarkDelta: 0.05 })
-  assert.equal(resolveMeterConfig('nonsense').enabled, false)
-})
-
 // --- observation --------------------------------------------------------------------
 
 function fakeSession(events) {
@@ -204,7 +156,7 @@ test('the model context falls back to the durable event when no live header exis
 // --- message shape ------------------------------------------------------------------
 
 test('the meter message carries its own source kind, not runtime-context', () => {
-  const message = meterMessage({ turn: 1, step: 2, usage: realUsage, contextWindow: window }, userMessage)
+  const message = meterMessage({ turn: 1, step: 2, usage: realUsage, contextWindow: 100000 }, userMessage, 'review context')
   assert.equal(message.role, 'user')
   assert.equal(message.source.kind, meterSourceKind)
   assert.notEqual(message.source.kind, 'runtime-context')
@@ -214,9 +166,10 @@ test('the meter message carries its own source kind, not runtime-context', () =>
   assert.match(message.content[0].text, /^\[meter\] /)
 })
 
-test('meterTextFor is the single source of the rendered line', () => {
-  const observation = { turn: 2, step: 5, usage: realUsage, contextWindow: window, model: 'deepseek-v4.1-flash' }
-  assert.equal(meterTextFor(observation), meterMessage(observation, userMessage).content[0].text)
+test('a review includes the same measured line as an explicit query and cannot omit its reminder', () => {
+  const observation = { turn: 2, step: 5, usage: realUsage, contextWindow: 100000, model: 'deepseek-v4.1-flash' }
+  assert.equal(meterMessage(observation, userMessage), undefined)
+  assert.equal(meterMessage(observation, userMessage, 'review').content[0].text, meterTextFor(observation) + '\nreview')
 })
 
 // --- reclamation -------------------------------------------------------------------
@@ -320,40 +273,45 @@ function fakeCtx() {
 const decisionWith = (messages = []) => ({ kind: 'enter', messages })
 const agentWith = session => ({ session, options: { provider: 'workbuddy', model: 'deepseek-v4.1-flash' } })
 
-test('the default meter appends a notice and calls next once', async () => {
-  const ctx = fakeCtx()
-  const { stats } = registerStepMeter(ctx, { createUserMessage: stub })
-  const session = fakeSession([
-    { type: 'step/start', time: 1, data: { turn: 1, step: 1 } },
-    { type: 'assistant/message', time: 2, data: { turn: 1, step: 1, usage: realUsage } },
-  ])
-  const before = [userMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] })]
-  let calls = 0
-  const decision = await ctx.handlers[0]({ agent: agentWith(session), signal: { aborted: false } },
-    async () => { calls++; return decisionWith(before) })
-  assert.equal(calls, 1)
-  assert.equal(decision.messages.length, 2)
-  assert.equal(decision.messages[0], before[0])
-  assert.ok(isMeterMessage(decision.messages[1]))
-  assert.equal(stats.emitted, 1)
+test('a small context stays silent across first use, 5-point swings and more than 20 steps', async () => {
+  const ctx = fakeCtx(), events = [], session = fakeSession(events)
+  let calls = 0, scans = 0
+  const { stats } = registerStepMeter(ctx, { createUserMessage: stub, usageHint: () => { scans++; return '' } })
+  for (let step = 1; step <= 45; step++) {
+    const usage = step === 1 ? realUsage : { totalTokens: step % 2 ? 399999 : 50000 }
+    events.push({ type: 'assistant/message', data: { turn: 1, step, usage } })
+    const result = await ctx.handlers[0]({ agent: agentWith(session) }, async () => { calls++; return decisionWith() })
+    assert.deepEqual(result.messages, [])
+    if (step === 1) {
+      assert.match(latestMeterDetails(session).details, /42,001/)
+      assert.equal(latestMeterDetails(session, true).estimatedCost.currency, 'CNY')
+    }
+  }
+  assert.equal(calls, 45)
+  assert.equal(scans, 0)
+  assert.equal(stats.steps, 45)
+  assert.equal(stats.emitted, 0)
 })
 
-test('meter.enabled false is off even when the knobs are set', async () => {
+test('the live meter switch can disable a review without disabling explicit queries', async () => {
   const ctx = fakeCtx()
-  registerStepMeter(ctx, { config: () => ({ enabled: false, minStepGap: 1, minWaterMarkDelta: 0.0001 }) })
+  const config = { meter: false }
+  registerStepMeter(ctx, { switches: createSwitches(config), createUserMessage: stub })
   const session = fakeSession([
-    { type: 'step/start', time: 1, data: { turn: 1, step: 1 } },
-    { type: 'assistant/message', time: 2, data: { turn: 1, step: 1, usage: realUsage } },
+    { type: 'assistant/message', data: { turn: 1, step: 1, usage: { totalTokens: 400000 } } },
   ])
-  const decision = await ctx.handlers[0]({ agent: agentWith(session), signal: { aborted: false } }, async () => decisionWith())
-  assert.deepEqual(decision.messages, [])
+  const run = () => ctx.handlers[0]({ agent: agentWith(session) }, async () => decisionWith())
+  assert.deepEqual((await run()).messages, [])
+  assert.match(latestMeterDetails(session).details, /40%/)
+  config.meter = true
+  assert.equal((await run()).messages.length, 1)
 })
 
 test('a rejected or aborted step never reaches the meter', async () => {
   const ctx = fakeCtx()
-  const { stats } = registerStepMeter(ctx, { config: () => ({ enabled: true }) })
+  const { stats } = registerStepMeter(ctx, { createUserMessage: stub })
   const session = fakeSession([
-    { type: 'assistant/message', time: 2, data: { turn: 1, step: 1, usage: realUsage } },
+    { type: 'assistant/message', time: 2, data: { turn: 1, step: 1, usage: { totalTokens: 400000 } } },
   ])
   const rejected = await ctx.handlers[0]({ agent: agentWith(session), signal: { aborted: false } }, async () => ({ kind: 'reject' }))
   assert.equal(rejected.kind, 'reject')
@@ -364,15 +322,15 @@ test('a rejected or aborted step never reaches the meter', async () => {
 
 const stub = input => ({ id: 'meter-msg', role: 'user', ...input })
 
-test('an enabled meter appends exactly one line per gate opening, at the tail', async () => {
+test('the default meter appends a single combined review at the tail, never twice on retry', async () => {
   const events = [
     { type: 'request/context', data: { model: 'deepseek-v4.1-flash', contextWindow: window } },
     { type: 'step/start', time: 1000, data: { turn: 1, step: 1 } },
-    { type: 'assistant/message', time: 3000, data: { turn: 1, step: 1, usage: realUsage } },
+    { type: 'assistant/message', time: 3000, data: { turn: 1, step: 1, usage: { totalTokens: 400000 } } },
   ]
   const session = fakeSession(events)
   const ctx = fakeCtx()
-  const { stats } = registerStepMeter(ctx, { config: () => ({ enabled: true }), createUserMessage: stub })
+  const { stats } = registerStepMeter(ctx, { createUserMessage: stub })
   const agent = agentWith(session)
   const input = userMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] })
   const decision = await ctx.handlers[0]({ agent, signal: { aborted: false } }, async () => decisionWith([input]))
@@ -380,7 +338,7 @@ test('an enabled meter appends exactly one line per gate opening, at the tail', 
   assert.equal(decision.messages[0], input, 'the host messages keep their order and identity')
   const appended = decision.messages[1]
   assert.equal(appended.source.kind, meterSourceKind)
-  assert.match(appended.content[0].text, /^\[meter\] step 1 \| ctx 42,001\/1,000,000 \(4%\)/)
+  assert.match(appended.content[0].text, /^\[meter\] step 1 \| ctx 400,000\/1,000,000 \(40%\).*\n\[内部提醒\]/)
   assert.equal(stats.emitted, 1)
 
   // The same step re-entering pre-step (a retry) must not append a second line.
@@ -388,27 +346,21 @@ test('an enabled meter appends exactly one line per gate opening, at the tail', 
   assert.equal(again.messages.length, 2)
   assert.equal(stats.emitted, 1)
 
-  // Steps 2..20 stay inside the 20-step gap; step 21 opens it. The watermark only
-  // creeps, so the delta arm never fires and the grid alone is under test.
-  for (let step = 2; step <= 20; step++) {
-    events.push({ type: 'step/start', time: 3000 + step * 1000, data: { turn: 1, step } })
-    events.push({ type: 'assistant/message', time: 3400 + step * 1000, data: { turn: 1, step, usage: { ...realUsage, totalTokens: 42_000 + step * 100 } } })
+  events.push({ type: 'user/message', data: appended })
+  for (let step = 2; step <= 42; step++) {
+    events.push({ type: 'assistant/message', data: { turn: 1, step, usage: { totalTokens: step < 42 ? 450000 : 600000 } } })
+    const result = await ctx.handlers[0]({ agent }, async () => decisionWith([input, appended]))
+    assert.equal(result.messages.length, step < 42 ? 2 : 3)
+    assert.equal(result.messages[1], appended)
   }
-  const quiet = await ctx.handlers[0]({ agent, signal: { aborted: false } }, async () => decisionWith([input]))
-  assert.equal(quiet.messages.length, 1, 'step 20 is still inside the gap')
-  events.push({ type: 'step/start', time: 25000, data: { turn: 1, step: 21 } })
-  events.push({ type: 'assistant/message', time: 25400, data: { turn: 1, step: 21, usage: { ...realUsage, totalTokens: 50_000 } } })
-  const loud = await ctx.handlers[0]({ agent, signal: { aborted: false } }, async () => decisionWith([input]))
-  assert.equal(loud.messages.length, 2, 'step 21 crosses the gap')
-  assert.match(loud.messages[1].content[0].text, /^\[meter\] step 21 /)
   assert.equal(stats.emitted, 2)
 })
 
 test('a disabled route is not metered', async () => {
   const ctx = fakeCtx()
-  const { stats } = registerStepMeter(ctx, { config: () => ({ enabled: true }), permit: () => false })
+  const { stats } = registerStepMeter(ctx, { createUserMessage: stub, permit: () => false })
   const session = fakeSession([
-    { type: 'assistant/message', time: 2, data: { turn: 1, step: 1, usage: realUsage } },
+    { type: 'assistant/message', time: 2, data: { turn: 1, step: 1, usage: { totalTokens: 400000 } } },
   ])
   await ctx.handlers[0]({ agent: agentWith(session), signal: { aborted: false } }, async () => decisionWith())
   assert.equal(stats.emitted, 0)

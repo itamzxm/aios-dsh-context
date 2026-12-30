@@ -39,8 +39,7 @@ function fixture(events = []) {
   })
   registerRuntimeContextRequestPruning(agent, () => true, audit => record(session, requestProjectionRecord, audit))
   const run = input => definition.execute(input, exec)
-  async function build() {
-    const location = { turn: 2, step: events.length + 1 }
+  async function build(location = { turn: 2, step: events.length + 1 }) {
     append('step/start', location)
     const controller = createRequestMaintenance(agent, location, exec.signal, undefined, {
       scopedCompaction: () => undefined, freezeMessage: Object.freeze, markRequest: request => request,
@@ -51,9 +50,9 @@ function fixture(events = []) {
   }
   const surface = { surfaceOp: 'append' }
   const user = (id, body, kind = 'user') => append('user/message', { id, role: 'user', source: { kind }, content: text(body) }, surface)
-  function assistant(id, content, source = { kind: 'model', ...config }) {
-    const location = { turn: 1, step: events.length + 1 }
-    append('step/start', location)
+  function assistant(id, content, source = { kind: 'model', ...config }, started) {
+    const location = started ?? { turn: 1, step: events.length + 1 }
+    if (!started) append('step/start', location)
     return append('assistant/message', { ...location, message: { id, role: 'assistant', source, content } }, surface)
   }
   function receipt() {

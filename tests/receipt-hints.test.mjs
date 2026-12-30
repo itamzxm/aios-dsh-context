@@ -110,9 +110,9 @@ test('read hints are enabled independently of the legacy no-argument trim and ar
   const presented = schema.project({ sections: [{ name: 'tools:sdk', text: ptc.renderSdk(ptcStep) }] },
     f.agent, f.agent.options, ptcStep)
   assert.match(presented.sections[0].text, /aios_context_history:/)
-  assert.match(presented.sections[0].text.split('### 按需工具')[0], /aios_trim_context:/)
+  assert.match(presented.sections[0].text.split('### 其他可直接在 run_code 中调用的工具')[0], /aios_trim_context: \{\}/)
   assert.match(presented.sections[0].text, /aios_tool_help:/)
-  assert.doesNotMatch(presented.sections[0].text.split('### 按需工具')[0], /\bread:/)
+  assert.doesNotMatch(presented.sections[0].text.split('### 其他可直接在 run_code 中调用的工具')[0], /\bread:/)
   f.when = ({ agent }) => { refresh(agent); return ptc.bindings(agent).some(tool => tool.name === f.definition.name) }
   f.config.receiptHints = false
   assert.equal(f.when({ agent: f.agent }), false)

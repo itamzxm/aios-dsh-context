@@ -83,7 +83,8 @@ for (const kind of ['native', 'ptc']) test(kind + ': no stale or cross-agent bin
 
 test('new profiles use the daily switches and only essential tools, existing profiles keep explicit settings', () => {
   const defaults = { fastsh: true, 'fastsh.replacePwsh': true, readDedup: true, epochDrain: true, pathGroups: true,
-    previewBudget: 24576, meter: true, selfManagedContext: true, receiptHints: true }
+    previewBudget: 24576, meter: true, meterStartPercent: 40, meterGrowthPercent: 20,
+    meterDeepPercent: 80, meterOnPhase: true, selfManagedContext: true, receiptHints: true }
   for (const input of [{}, { toolSchemas: {} }]) {
     const config = Config(input)
     assert.deepEqual(snapshotSwitches(config), defaults)
@@ -112,6 +113,7 @@ test('disabling fastsh leaves the native shell and persona prompts untouched', a
   assert.equal(ctx.get('aiosContextFastshStatus')().active, false)
   assert.equal(tools.get('pwsh'), native)
   assert.equal(tools.get('fastsh_run'), undefined)
+  assert.equal(tools.get('fastsh_script'), undefined)
   const status = ctx.get('aiosContextPolicyStatus')
   const report = ctx.get('aiosContextCleanupReport')
   assert.equal(status().capabilities.nativeRecovery, null)
@@ -146,6 +148,7 @@ test('default fastsh hides both official shells, explicit false keeps both avail
     refresh(agent)
     assert.equal(result.replacePwsh, config['fastsh.replacePwsh'])
     assert.ok(tools.get('fastsh_run', agent))
+    assert.ok(tools.get('fastsh_script', agent))
     for (const name of ['pwsh', 'pwsh_persistent']) {
       assert.equal(Boolean(tools.get(name, agent)), replacePwsh === false)
     }
@@ -161,6 +164,7 @@ test('missing fastsh binary keeps the official shell available by default', () =
   const result = registerFastshTools(ctx, defineTool, () => true, {}, { binaryPath: '' })
   refresh(agent)
   assert.equal(result.reason, 'binary-not-found')
+  assert.equal(tools.get('fastsh_script', agent), undefined)
   assert.equal(tools.get('pwsh', agent), native)
   assert.equal(tools.get('fastsh_run', agent), undefined)
 })
@@ -198,7 +202,7 @@ test('fastsh masking is scoped and reversible, leaving external restrictions int
   registerFastshTools(ctx, defineTool, config => config.enabled, { enabled: true, replacePwsh: true },
     { binaryPath: 'not-spawned', client: { isHealthy: () => true, dispose() {} } })
   const names = agent => { refresh(agent); return tools.getAll(agent).map(x => x.name) }
-  assert.deepEqual(names(a), ['read', 'fastsh_run', 'fastsh_batch', 'fastsh_session'])
+  assert.deepEqual(names(a), ['read', 'fastsh_run', 'fastsh_script', 'fastsh_batch', 'fastsh_session'])
   assert.deepEqual(names(b), ['pwsh', 'pwsh_persistent', 'read'])
   a.options.enabled = false
   assert.deepEqual(names(a), ['pwsh', 'read'])
